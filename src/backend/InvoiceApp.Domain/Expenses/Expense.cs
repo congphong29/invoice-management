@@ -30,7 +30,7 @@ public class ExpenseCategory
     public string? Icon { get; set; }
     public string? Description { get; set; }
     public bool IsSeeded { get; set; }
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime CreatedAt { get; set; }
     public List<Expense> Expenses { get; set; } = new();
 }
 
@@ -45,7 +45,7 @@ public class Expense
     public int CategoryId { get; set; }
     public ExpenseCategory? Category { get; set; }
 
-    public DateOnly Date { get; set; } = DateOnly.FromDateTime(DateTime.UtcNow);
+    public DateOnly Date { get; set; }
     public string Description { get; set; } = string.Empty;
     public decimal Amount { get; set; }
     public string? Merchant { get; set; }
@@ -67,7 +67,7 @@ public class Expense
     public string? ImagePath { get; set; }
     public string? RawJson { get; set; }
 
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime CreatedAt { get; set; }
     public DateTime? ParsedAt { get; set; }
 
     public bool CanEditDirectly => Source == ExpenseSource.Manual;

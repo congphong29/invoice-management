@@ -1,23 +1,26 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace InvoiceApp.Infrastructure.Persistence;
 
 /// <summary>
 /// Creates the database when missing (demo: EnsureCreated, no migrations yet)
 /// and upgrades legacy databases from before auth / expenses / extra fee.
+/// Registered in DI (Scoped) and resolved once at startup; no service locator.
 /// </summary>
-public static class DatabaseInitializer
+public interface IDatabaseInitializer
 {
-    public static void Initialize(IServiceProvider services)
+    void Initialize();
+}
+
+public class DatabaseInitializer(AppDbContext db) : IDatabaseInitializer
+{
+    public void Initialize()
     {
-        using var scope = services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         db.Database.EnsureCreated();
-        UpgradeLegacyDatabase(db);
+        UpgradeLegacyDatabase();
     }
 
-    private static void UpgradeLegacyDatabase(AppDbContext db)
+    private void UpgradeLegacyDatabase()
     {
         // Auth tables (missing in legacy databases).
         db.Database.ExecuteSqlRaw("""
@@ -89,15 +92,15 @@ public static class DatabaseInitializer
         // so no account can see them (safer than assigning them to the first
         // user). To keep legacy data, UPDATE UserId to your own id in SQLite
         // after registering.
-        AddColumnIfMissing(db, "InvoiceTypes", "UserId", "INTEGER NOT NULL DEFAULT 0");
-        AddColumnIfMissing(db, "Invoices", "UserId", "INTEGER NOT NULL DEFAULT 0");
-        AddColumnIfMissing(db, "Invoices", "Source", "TEXT NOT NULL DEFAULT 'Image'");
-        AddColumnIfMissing(db, "Invoices", "ExtraFee", "TEXT NULL");
-        AddColumnIfMissing(db, "Invoices", "ExtraFeeNote", "TEXT NULL");
-        AddColumnIfMissing(db, "Invoices", "ErrorCode", "TEXT NULL");
-        AddColumnIfMissing(db, "ExpenseCategories", "UserId", "INTEGER NOT NULL DEFAULT 0");
-        AddColumnIfMissing(db, "Expenses", "UserId", "INTEGER NOT NULL DEFAULT 0");
-        AddColumnIfMissing(db, "Expenses", "ErrorCode", "TEXT NULL");
+        AddColumnIfMissing("InvoiceTypes", "UserId", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing("Invoices", "UserId", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing("Invoices", "Source", "TEXT NOT NULL DEFAULT 'Image'");
+        AddColumnIfMissing("Invoices", "ExtraFee", "TEXT NULL");
+        AddColumnIfMissing("Invoices", "ExtraFeeNote", "TEXT NULL");
+        AddColumnIfMissing("Invoices", "ErrorCode", "TEXT NULL");
+        AddColumnIfMissing("ExpenseCategories", "UserId", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing("Expenses", "UserId", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing("Expenses", "ErrorCode", "TEXT NULL");
 
         // Globally unique name indexes (legacy) -> unique per user (current).
         db.Database.ExecuteSqlRaw("""
@@ -109,7 +112,7 @@ public static class DatabaseInitializer
             """);
     }
 
-    private static void AddColumnIfMissing(AppDbContext db, string table, string column, string definition)
+    private void AddColumnIfMissing(string table, string column, string definition)
     {
         var conn = db.Database.GetDbConnection();
         if (conn.State != System.Data.ConnectionState.Open) conn.Open();

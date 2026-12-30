@@ -3,22 +3,37 @@ using System.Text;
 using System.Text.Json;
 using InvoiceApp.Application.Abstractions;
 using InvoiceApp.Application.Common;
-using Microsoft.Extensions.Configuration;
+using InvoiceApp.Infrastructure.Options;
+using Microsoft.Extensions.Options;
 
 namespace InvoiceApp.Infrastructure.Parsing;
 
 /// <summary>
 /// Shared OpenAI vision client (chat completions with a base64 image).
-/// Requires InvoiceParser:OpenAiApiKey (or the OPENAI_API_KEY environment
-/// variable); InvoiceParser:OpenAiModel is optional (default gpt-4o-mini).
-/// All error messages are English with stable codes.
+/// Parsers depend on this abstraction, not the concrete client.
 /// </summary>
-public class OpenAiVisionClient(IHttpClientFactory httpFactory, IConfiguration config)
+public interface IOpenAiVisionClient
+{
+    Task<string> ExtractJsonAsync(string prompt, string imageFullPath, CancellationToken ct);
+    JsonElement ParseModelJson(string json, string failurePrefix);
+    string? GetString(JsonElement root, string name);
+    decimal? GetDecimal(JsonElement root, string name);
+    DateOnly? GetDate(JsonElement root, string name);
+}
+
+/// <summary>
+/// Requires InvoiceParser:OpenAiApiKey (or the OPENAI_API_KEY environment
+/// variable, mapped in DI); InvoiceParser:OpenAiModel is optional
+/// (default gpt-4o-mini). All error messages are English with stable codes.
+/// Configuration arrives via IOptions, never IConfiguration directly.
+/// </summary>
+public class OpenAiVisionClient(IHttpClientFactory httpFactory, IOptions<ParserOptions> options)
+    : IOpenAiVisionClient
 {
     /// <summary>Sends the image with the prompt and returns the model's JSON text.</summary>
     public async Task<string> ExtractJsonAsync(string prompt, string imageFullPath, CancellationToken ct)
     {
-        var apiKey = config["InvoiceParser:OpenAiApiKey"] ?? Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        var apiKey = options.Value.OpenAiApiKey;
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             throw new ParseException(
@@ -27,7 +42,7 @@ public class OpenAiVisionClient(IHttpClientFactory httpFactory, IConfiguration c
                 "Set the key and re-read the image, or switch InvoiceParser:Provider to Mock for a demo.");
         }
 
-        var model = config["InvoiceParser:OpenAiModel"] ?? "gpt-4o-mini";
+        var model = options.Value.OpenAiModel;
         var bytes = await File.ReadAllBytesAsync(imageFullPath, ct);
         var mime = Path.GetExtension(imageFullPath).ToLowerInvariant() switch
         {
@@ -101,7 +116,7 @@ public class OpenAiVisionClient(IHttpClientFactory httpFactory, IConfiguration c
     }
 
     /// <summary>Parses the model JSON, converting an {"error": "..."} payload into a ParseException.</summary>
-    public static JsonElement ParseModelJson(string json, string failurePrefix)
+    public JsonElement ParseModelJson(string json, string failurePrefix)
     {
         JsonDocument doc;
         try
@@ -122,13 +137,13 @@ public class OpenAiVisionClient(IHttpClientFactory httpFactory, IConfiguration c
         return root;
     }
 
-    public static string? GetString(JsonElement root, string name) =>
+    public string? GetString(JsonElement root, string name) =>
         root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
-    public static decimal? GetDecimal(JsonElement root, string name) =>
+    public decimal? GetDecimal(JsonElement root, string name) =>
         root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDecimal(out var d) ? d : null;
 
-    public static DateOnly? GetDate(JsonElement root, string name)
+    public DateOnly? GetDate(JsonElement root, string name)
     {
         var s = GetString(root, name);
         return DateOnly.TryParse(s, out var d) ? d : null;
@@ -150,7 +165,7 @@ public class OpenAiVisionClient(IHttpClientFactory httpFactory, IConfiguration c
 }
 
 /// <summary>Parses invoices with OpenAI vision.</summary>
-public class OpenAiInvoiceParser(OpenAiVisionClient client) : IInvoiceParser
+public class OpenAiInvoiceParser(IOpenAiVisionClient client) : IInvoiceParser
 {
     private const string Prompt =
         "You are an invoice extraction system. Read the invoice image and return exactly one JSON object, " +
@@ -162,21 +177,21 @@ public class OpenAiInvoiceParser(OpenAiVisionClient client) : IInvoiceParser
     public async Task<ParsedInvoice> ParseAsync(string imageFullPath, string originalFileName, CancellationToken ct = default)
     {
         var json = await client.ExtractJsonAsync(Prompt, imageFullPath, ct);
-        var root = OpenAiVisionClient.ParseModelJson(json, "Could not parse the invoice");
+        var root = client.ParseModelJson(json, "Could not parse the invoice");
         return new ParsedInvoice(
-            OpenAiVisionClient.GetString(root, "vendor"),
-            OpenAiVisionClient.GetString(root, "invoiceNumber"),
-            OpenAiVisionClient.GetDate(root, "invoiceDate"),
-            OpenAiVisionClient.GetDecimal(root, "subTotal"),
-            OpenAiVisionClient.GetDecimal(root, "taxAmount"),
-            OpenAiVisionClient.GetDecimal(root, "totalAmount"),
-            OpenAiVisionClient.GetString(root, "currency"),
+            client.GetString(root, "vendor"),
+            client.GetString(root, "invoiceNumber"),
+            client.GetDate(root, "invoiceDate"),
+            client.GetDecimal(root, "subTotal"),
+            client.GetDecimal(root, "taxAmount"),
+            client.GetDecimal(root, "totalAmount"),
+            client.GetString(root, "currency"),
             json);
     }
 }
 
 /// <summary>Parses supermarket/restaurant receipt images into expenses with OpenAI vision.</summary>
-public class OpenAiExpenseParser(OpenAiVisionClient client) : IExpenseParser
+public class OpenAiExpenseParser(IOpenAiVisionClient client) : IExpenseParser
 {
     private const string Prompt =
         "You are an expense extraction system for supermarket/restaurant/cafe receipt images. " +
@@ -191,14 +206,14 @@ public class OpenAiExpenseParser(OpenAiVisionClient client) : IExpenseParser
     public async Task<ParsedExpense> ParseAsync(string imageFullPath, string originalFileName, CancellationToken ct = default)
     {
         var json = await client.ExtractJsonAsync(Prompt, imageFullPath, ct);
-        var root = OpenAiVisionClient.ParseModelJson(json, "Could not parse the expense receipt");
+        var root = client.ParseModelJson(json, "Could not parse the expense receipt");
         return new ParsedExpense(
-            OpenAiVisionClient.GetString(root, "merchant"),
-            OpenAiVisionClient.GetDate(root, "date"),
-            OpenAiVisionClient.GetDecimal(root, "amount"),
-            OpenAiVisionClient.GetString(root, "description"),
-            OpenAiVisionClient.GetString(root, "paymentMethod"),
-            OpenAiVisionClient.GetString(root, "currency"),
+            client.GetString(root, "merchant"),
+            client.GetDate(root, "date"),
+            client.GetDecimal(root, "amount"),
+            client.GetString(root, "description"),
+            client.GetString(root, "paymentMethod"),
+            client.GetString(root, "currency"),
             json);
     }
 }

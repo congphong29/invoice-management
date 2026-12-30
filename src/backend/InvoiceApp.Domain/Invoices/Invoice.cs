@@ -28,7 +28,7 @@ public class InvoiceType
     public AppUser? User { get; set; }
     public string Name { get; set; } = string.Empty;
     public string? Description { get; set; }
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime CreatedAt { get; set; }
     public List<Invoice> Invoices { get; set; } = new();
 }
 
@@ -78,7 +78,7 @@ public class Invoice
         TotalAmount is null && ExtraFee is null ? null : (TotalAmount ?? 0m) + (ExtraFee ?? 0m);
 
     public string? RawJson { get; set; }
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime CreatedAt { get; set; }
     public DateTime? ParsedAt { get; set; }
 
     public bool CanEditDirectly => Source == InvoiceSource.Manual;
@@ -109,7 +109,7 @@ public class Invoice
     public void ApplyParsedData(
         string? vendor, string? invoiceNumber, DateOnly? invoiceDate,
         decimal? subTotal, decimal? taxAmount, decimal? totalAmount,
-        string? currency, string rawJson)
+        string? currency, string rawJson, DateTime parsedAtUtc)
     {
         Vendor = vendor;
         InvoiceNumber = invoiceNumber;
@@ -122,7 +122,7 @@ public class Invoice
         Status = InvoiceStatus.Parsed;
         ErrorCode = null;
         ErrorMessage = null;
-        ParsedAt = DateTime.UtcNow;
+        ParsedAt = parsedAtUtc;
     }
 
     public void UpdateExtraFee(decimal? extraFee, string? note)

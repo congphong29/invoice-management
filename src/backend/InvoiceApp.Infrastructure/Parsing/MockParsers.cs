@@ -9,7 +9,7 @@ namespace InvoiceApp.Infrastructure.Parsing;
 /// data; file names containing "error" or "loi" fail on purpose so the
 /// error-reporting and retry flow can be demonstrated.
 /// </summary>
-public class MockInvoiceParser : IInvoiceParser
+public class MockInvoiceParser(TimeProvider clock) : IInvoiceParser
 {
     public async Task<ParsedInvoice> ParseAsync(string imageFullPath, string originalFileName, CancellationToken ct = default)
     {
@@ -28,7 +28,7 @@ public class MockInvoiceParser : IInvoiceParser
         {
             vendor = "Sample Company Ltd (Mock)",
             invoiceNumber = "HD-" + Random.Shared.Next(100000, 999999),
-            invoiceDate = DateOnly.FromDateTime(DateTime.UtcNow).ToString("yyyy-MM-dd"),
+            invoiceDate = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime).ToString("yyyy-MM-dd"),
             subTotal = 1000000m,
             taxAmount = 100000m,
             totalAmount = 1100000m,
@@ -52,7 +52,7 @@ public class MockInvoiceParser : IInvoiceParser
 /// Simulated expense receipt parser for demos without an API key.
 /// File names containing "error" or "loi" fail on purpose.
 /// </summary>
-public class MockExpenseParser : IExpenseParser
+public class MockExpenseParser(TimeProvider clock) : IExpenseParser
 {
     public async Task<ParsedExpense> ParseAsync(string imageFullPath, string originalFileName, CancellationToken ct = default)
     {
@@ -70,7 +70,7 @@ public class MockExpenseParser : IExpenseParser
         var raw = new
         {
             merchant = "Sample Supermarket (Mock)",
-            date = DateOnly.FromDateTime(DateTime.UtcNow).ToString("yyyy-MM-dd"),
+            date = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime).ToString("yyyy-MM-dd"),
             amount = 385000m,
             description = "Supermarket shopping (simulated data)",
             paymentMethod = "Card",

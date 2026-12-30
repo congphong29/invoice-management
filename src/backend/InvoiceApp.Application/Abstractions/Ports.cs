@@ -53,6 +53,14 @@ public interface IExpenseParser
     Task<ParsedExpense> ParseAsync(string imageFullPath, string originalFileName, CancellationToken ct = default);
 }
 
+// ---------- Cross-cutting ports ----------
+
+/// <summary>Generates unique ids (file names, token ids). Injected so logic stays testable.</summary>
+public interface IIdGenerator
+{
+    Guid NewGuid();
+}
+
 // ---------- Security ports ----------
 
 public interface IPasswordHasher
@@ -122,6 +130,8 @@ public interface ISessionRepository
 {
     Task<List<RefreshToken>> ListActiveAsync(int userId, CancellationToken ct);
     Task<RefreshToken?> GetOwnedAsync(int id, int userId, CancellationToken ct);
+    Task<RefreshToken?> GetByTokenHashAsync(string tokenHash, bool includeUser, CancellationToken ct);
+    void Add(RefreshToken session);
 }
 
 public interface IInvoiceTypeRepository

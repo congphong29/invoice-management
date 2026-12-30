@@ -8,7 +8,7 @@ namespace InvoiceApp.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/invoice-types")]
-public class InvoiceTypesController(InvoiceTypeService types) : ControllerBase
+public class InvoiceTypesController(IInvoiceTypeService types) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<List<InvoiceTypeDto>>> GetAll(CancellationToken ct) =>

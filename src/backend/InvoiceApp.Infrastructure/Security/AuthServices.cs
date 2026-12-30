@@ -4,11 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using InvoiceApp.Application.Abstractions;
 using InvoiceApp.Domain.Identity;
-using InvoiceApp.Infrastructure.Persistence;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
+using InvoiceApp.Infrastructure.Options;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
 namespace InvoiceApp.Infrastructure.Security;
@@ -49,46 +46,23 @@ public class PasswordHasher : IPasswordHasher
 
 /// <summary>
 /// Issues short-lived JWT access tokens plus a per-device refresh token
-/// (rotated on every refresh). Several devices of one account work in parallel.
+/// (rotated on every refresh). Several devices of one account work in
+/// parallel. All dependencies (options, repositories, unit of work, clock,
+/// id generator, signing key) are constructor-injected abstractions; this
+/// service never touches DbContext or IConfiguration directly.
 /// </summary>
 public class TokenService(
-    IConfiguration config,
-    AppDbContext db,
-    IHostEnvironment env,
-    ILogger<TokenService> logger) : ITokenService
+    IOptions<JwtOptions> options,
+    ISessionRepository sessions,
+    IUnitOfWork unitOfWork,
+    IJwtSigningKeyProvider signingKeys,
+    TimeProvider clock,
+    IIdGenerator idGenerator) : ITokenService
 {
-    public int AccessTokenMinutes => config.GetValue("Jwt:AccessTokenMinutes", 30);
-    public int RefreshTokenDays => config.GetValue("Jwt:RefreshTokenDays", 30);
+    private JwtOptions Jwt => options.Value;
 
-    private string Issuer => config["Jwt:Issuer"] ?? "InvoiceApp.Api";
-    private string Audience => config["Jwt:Audience"] ?? "InvoiceApp.Web";
-
-    public SymmetricSecurityKey SigningKey() => ResolveSigningKey(config, env, logger);
-
-    public static SymmetricSecurityKey ResolveSigningKey(
-        IConfiguration config, IHostEnvironment env, ILogger logger)
-    {
-        var key = config["Jwt:Key"] ?? Environment.GetEnvironmentVariable("JWT_KEY");
-        if (string.IsNullOrWhiteSpace(key) || Encoding.UTF8.GetByteCount(key) < 32)
-        {
-            if (env.IsDevelopment())
-            {
-                logger.LogWarning(
-                    "Jwt:Key is not configured with a strong value; using the default DEV key. " +
-                    "Set the Jwt__Key environment variable (at least 32 characters) before deploying.");
-                key = "dev-only-invoice-app-jwt-key-change-me-please-0123456789";
-            }
-            else
-            {
-                throw new InvalidOperationException(
-                    "Jwt:Key (environment variable Jwt__Key) of at least 32 characters is required. " +
-                    "Refusing to start in production with a weak or default key.");
-            }
-        }
-        return new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key));
-    }
-
-    public static string HashRefreshToken(string token) =>
+    // Pure crypto helpers (no dependencies, no state): static by design.
+    private static string HashRefreshToken(string token) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token))).ToLowerInvariant();
 
     private static string NewRefreshToken() =>
@@ -98,68 +72,71 @@ public class TokenService(
     /// <summary>Creates a new device session (register/login). Other devices are untouched.</summary>
     public async Task<AuthTokens> CreateSessionAsync(AppUser user, string? deviceName, CancellationToken ct)
     {
+        var now = clock.GetUtcNow().UtcDateTime;
         var refresh = NewRefreshToken();
         var session = new RefreshToken
         {
             UserId = user.Id,
             TokenHash = HashRefreshToken(refresh),
             DeviceName = string.IsNullOrWhiteSpace(deviceName) ? "Unnamed device" : deviceName.Trim(),
-            ExpiresAt = DateTime.UtcNow.AddDays(RefreshTokenDays)
+            CreatedAt = now,
+            LastUsedAt = now,
+            ExpiresAt = now.AddDays(Jwt.RefreshTokenDays)
         };
-        db.RefreshTokens.Add(session);
-        await db.SaveChangesAsync(ct);
-        return Issue(user, session, refresh);
+        sessions.Add(session);
+        await unitOfWork.SaveChangesAsync(ct);
+        return Issue(user, session, refresh, now);
     }
 
     /// <summary>Exchanges a refresh token for new tokens; the old refresh token is rotated out.</summary>
     public async Task<(AppUser User, AuthTokens Tokens)?> RefreshAsync(string refreshToken, string? deviceName, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(refreshToken)) return null;
-        var hash = HashRefreshToken(refreshToken.Trim());
-        var session = await db.RefreshTokens.Include(r => r.User)
-            .FirstOrDefaultAsync(r => r.TokenHash == hash, ct);
-        if (session?.User is null || !session.IsActive)
+        var now = clock.GetUtcNow().UtcDateTime;
+        var session = await sessions.GetByTokenHashAsync(
+            HashRefreshToken(refreshToken.Trim()), includeUser: true, ct);
+        if (session?.User is null || !session.IsActiveAt(now))
             return null;
 
         var next = NewRefreshToken();
         session.TokenHash = HashRefreshToken(next);
-        session.LastUsedAt = DateTime.UtcNow;
-        session.ExpiresAt = DateTime.UtcNow.AddDays(RefreshTokenDays);
+        session.LastUsedAt = now;
+        session.ExpiresAt = now.AddDays(Jwt.RefreshTokenDays);
         if (!string.IsNullOrWhiteSpace(deviceName)) session.DeviceName = deviceName.Trim();
-        await db.SaveChangesAsync(ct);
-        return (session.User, Issue(session.User, session, next));
+        await unitOfWork.SaveChangesAsync(ct);
+        return (session.User, Issue(session.User, session, next, now));
     }
 
     public async Task RevokeByTokenAsync(string refreshToken, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(refreshToken)) return;
-        var hash = HashRefreshToken(refreshToken.Trim());
-        var session = await db.RefreshTokens.FirstOrDefaultAsync(r => r.TokenHash == hash, ct);
+        var session = await sessions.GetByTokenHashAsync(
+            HashRefreshToken(refreshToken.Trim()), includeUser: false, ct);
         if (session is not null && session.RevokedAt is null)
         {
-            session.Revoke();
-            await db.SaveChangesAsync(ct);
+            session.Revoke(clock.GetUtcNow().UtcDateTime);
+            await unitOfWork.SaveChangesAsync(ct);
         }
     }
 
-    private AuthTokens Issue(AppUser user, RefreshToken session, string refreshToken)
+    private AuthTokens Issue(AppUser user, RefreshToken session, string refreshToken, DateTime nowUtc)
     {
-        var expires = DateTime.UtcNow.AddMinutes(AccessTokenMinutes);
+        var expires = nowUtc.AddMinutes(Jwt.AccessTokenMinutes);
         var claims = new[]
         {
             new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new Claim(ClaimTypes.Email, user.Email),
             new Claim("sid", session.Id.ToString()),
-            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
+            new Claim(JwtRegisteredClaimNames.Jti, idGenerator.NewGuid().ToString("N"))
         };
         var jwt = new JwtSecurityToken(
-            issuer: Issuer,
-            audience: Audience,
+            issuer: Jwt.Issuer,
+            audience: Jwt.Audience,
             claims: claims,
-            notBefore: DateTime.UtcNow,
+            notBefore: nowUtc,
             expires: expires,
-            signingCredentials: new SigningCredentials(SigningKey(), SecurityAlgorithms.HmacSha256));
+            signingCredentials: new SigningCredentials(signingKeys.GetSigningKey(), SecurityAlgorithms.HmacSha256));
         return new AuthTokens(new JwtSecurityTokenHandler().WriteToken(jwt), refreshToken, expires, session.Id);
     }
 }

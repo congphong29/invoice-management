@@ -9,7 +9,8 @@ namespace InvoiceApp.Application.Services;
 public class ExpenseCategoryService(
     IExpenseCategoryRepository categories,
     IImageStorage storage,
-    IUnitOfWork unitOfWork)
+    IUnitOfWork unitOfWork,
+    TimeProvider clock) : IExpenseCategoryService
 {
     public async Task<List<ExpenseCategoryDto>> ListAsync(int userId, CancellationToken ct)
     {
@@ -37,7 +38,8 @@ public class ExpenseCategoryService(
             Name = name,
             Icon = string.IsNullOrWhiteSpace(req.Icon) ? "🧾" : req.Icon.Trim(),
             Description = req.Description?.Trim(),
-            IsSeeded = false
+            IsSeeded = false,
+            CreatedAt = clock.GetUtcNow().UtcDateTime
         };
         categories.Add(category);
         await unitOfWork.SaveChangesAsync(ct);
@@ -93,18 +95,18 @@ public class ExpenseCategoryService(
 public class ExpenseService(
     IExpenseCategoryRepository categories,
     IExpenseRepository expenses,
-    ExpenseProcessingService processing,
+    IExpenseProcessingService processing,
     IImageStorage storage,
     IExcelExporter excel,
-    IUnitOfWork unitOfWork)
+    IImageFileValidator imageValidator,
+    IUnitOfWork unitOfWork,
+    TimeProvider clock) : IExpenseService
 {
-    private static readonly HashSet<string> AllowedExtensions =
-        new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp" };
 
     /// <summary>Lists expenses, optionally filtered by month (yyyy-MM) and/or category.</summary>
     public async Task<List<ExpenseDto>> ListAsync(int userId, string? month, int? categoryId, CancellationToken ct)
     {
-        TryParseMonth(month, out var from, out var to);
+        MonthParser.TryParse(month, out var from, out var to);
         var rows = await expenses.ListOwnedAsync(userId, from, to, categoryId, newestFirst: true, ct);
         return rows.Select(ExpenseDto.From).ToList();
     }
@@ -118,7 +120,8 @@ public class ExpenseService(
             UserId = userId,
             CategoryId = req.CategoryId,
             Source = ExpenseSource.Manual,
-            Status = ExpenseStatus.Manual
+            Status = ExpenseStatus.Manual,
+            CreatedAt = clock.GetUtcNow().UtcDateTime
         };
         ApplyManual(expense, req);
         expenses.Add(expense);
@@ -175,19 +178,20 @@ public class ExpenseService(
                 UserId = userId,
                 CategoryId = categoryId,
                 Category = category,
-                Date = DateOnly.FromDateTime(DateTime.UtcNow),
+                Date = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime),
                 Description = $"Expense from image {file.FileName}",
                 Amount = 0m,
                 Source = ExpenseSource.Image,
                 Status = ExpenseStatus.Pending,
-                OriginalFileName = file.FileName
+                OriginalFileName = file.FileName,
+                CreatedAt = clock.GetUtcNow().UtcDateTime
             };
 
-            if (!AllowedExtensions.Contains(Path.GetExtension(file.FileName)))
+            if (!imageValidator.IsSupported(file.FileName))
             {
                 expense.MarkParseError(
                     ErrorCodes.UnsupportedImageFile,
-                    $"File '{file.FileName}' is not a supported image ({string.Join(", ", AllowedExtensions)}). " +
+                    $"File '{file.FileName}' is not a supported image ({imageValidator.SupportedExtensionsText}). " +
                     "Delete this row and upload a supported image.");
                 expenses.Add(expense);
                 await unitOfWork.SaveChangesAsync(ct);
@@ -223,47 +227,10 @@ public class ExpenseService(
         return ExpenseDto.From(expense);
     }
 
-    /// <summary>Totals by category (within the month when given) and by month.</summary>
-    public async Task<ExpenseSummaryDto> SummaryAsync(int userId, string? month, CancellationToken ct)
-    {
-        // Only settled rows count (manual/parsed); pending/error are excluded.
-        var all = await expenses.ListOwnedAsync(userId, null, null, null, newestFirst: false, ct);
-        var valid = all.Where(e => e.Status is ExpenseStatus.Manual or ExpenseStatus.Parsed).ToList();
-
-        string? monthLabel = null;
-        var inMonth = valid;
-        if (TryParseMonth(month, out var from, out var to) && from is not null && to is not null)
-        {
-            inMonth = valid.Where(e => e.Date >= from && e.Date < to).ToList();
-            monthLabel = month;
-        }
-
-        // Summed in memory (SQLite stores decimals as TEXT).
-        var byCategory = inMonth
-            .GroupBy(e => new { e.CategoryId, CategoryName = e.Category?.Name ?? string.Empty, e.Category?.Icon })
-            .Select(g => new ExpenseCategorySummaryDto(
-                g.Key.CategoryId, g.Key.CategoryName, g.Key.Icon, g.Count(), g.Sum(e => e.Amount)))
-            .OrderByDescending(x => x.TotalAmount)
-            .ToList();
-
-        var byMonth = valid
-            .GroupBy(e => e.Date.ToString("yyyy-MM"))
-            .OrderByDescending(g => g.Key)
-            .Select(g => new ExpenseMonthSummaryDto(g.Key, g.Count(), g.Sum(e => e.Amount)))
-            .ToList();
-
-        return new ExpenseSummaryDto(
-            monthLabel,
-            byCategory.Sum(x => x.Count),
-            byCategory.Sum(x => x.TotalAmount),
-            byCategory,
-            byMonth);
-    }
-
     /// <summary>Exports expenses to Excel, optionally filtered by month/category.</summary>
     public async Task<ExcelFile> ExportExcelAsync(int userId, string? month, int? categoryId, CancellationToken ct)
     {
-        TryParseMonth(month, out var from, out var to);
+        MonthParser.TryParse(month, out var from, out var to);
         var rows = await expenses.ListOwnedAsync(userId, from, to, categoryId, newestFirst: false, ct);
         return excel.ExportExpenses(rows, month);
     }
@@ -278,7 +245,7 @@ public class ExpenseService(
         var fullPath = storage.ResolveFullPath(expense.ImagePath);
         if (fullPath is null)
             throw AppException.NotFound(ErrorCodes.ImageNotFound, "The image was not found.");
-        if (!File.Exists(fullPath))
+        if (!storage.Exists(expense.ImagePath))
             throw AppException.NotFound(ErrorCodes.StoredImageMissing, "The image file no longer exists on the server.");
         return fullPath;
     }
@@ -311,14 +278,4 @@ public class ExpenseService(
         expense.Currency = string.IsNullOrWhiteSpace(req.Currency) ? expense.Currency : req.Currency.Trim();
     }
 
-    private static bool TryParseMonth(string? month, out DateOnly? from, out DateOnly? to)
-    {
-        from = null;
-        to = null;
-        if (string.IsNullOrWhiteSpace(month)) return false;
-        if (!DateOnly.TryParseExact(month.Trim() + "-01", "yyyy-MM-dd", out var start)) return false;
-        from = start;
-        to = start.AddMonths(1);
-        return true;
-    }
 }

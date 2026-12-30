@@ -8,7 +8,7 @@ namespace InvoiceApp.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/expense-categories")]
-public class ExpenseCategoriesController(ExpenseCategoryService categories) : ControllerBase
+public class ExpenseCategoriesController(IExpenseCategoryService categories) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<List<ExpenseCategoryDto>>> GetAll(CancellationToken ct) =>

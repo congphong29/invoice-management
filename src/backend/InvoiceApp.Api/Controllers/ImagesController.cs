@@ -10,7 +10,7 @@ namespace InvoiceApp.Api.Controllers;
 /// </summary>
 [ApiController]
 [Authorize]
-public class ImagesController(InvoiceService invoices, ExpenseService expenses) : ControllerBase
+public class ImagesController(IInvoiceService invoices, IExpenseService expenses) : ControllerBase
 {
     [HttpGet("api/invoices/{id:int}/image")]
     public async Task<IActionResult> InvoiceImage(int id, CancellationToken ct)

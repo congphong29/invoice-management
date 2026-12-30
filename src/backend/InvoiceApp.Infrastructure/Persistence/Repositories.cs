@@ -26,16 +26,28 @@ public class UserRepository(AppDbContext db) : IUserRepository
     public void Add(AppUser user) => db.Users.Add(user);
 }
 
-public class SessionRepository(AppDbContext db) : ISessionRepository
+public class SessionRepository(AppDbContext db, TimeProvider clock) : ISessionRepository
 {
-    public Task<List<RefreshToken>> ListActiveAsync(int userId, CancellationToken ct) =>
-        db.RefreshTokens
-            .Where(r => r.UserId == userId && r.RevokedAt == null && r.ExpiresAt > DateTime.UtcNow)
+    public Task<List<RefreshToken>> ListActiveAsync(int userId, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        return db.RefreshTokens
+            .Where(r => r.UserId == userId && r.RevokedAt == null && r.ExpiresAt > now)
             .OrderByDescending(r => r.LastUsedAt)
             .ToListAsync(ct);
+    }
 
     public Task<RefreshToken?> GetOwnedAsync(int id, int userId, CancellationToken ct) =>
         db.RefreshTokens.FirstOrDefaultAsync(r => r.Id == id && r.UserId == userId, ct);
+
+    public Task<RefreshToken?> GetByTokenHashAsync(string tokenHash, bool includeUser, CancellationToken ct)
+    {
+        var query = db.RefreshTokens.Where(r => r.TokenHash == tokenHash);
+        if (includeUser) query = query.Include(r => r.User);
+        return query.FirstOrDefaultAsync(ct);
+    }
+
+    public void Add(RefreshToken session) => db.RefreshTokens.Add(session);
 }
 
 public class InvoiceTypeRepository(AppDbContext db) : IInvoiceTypeRepository

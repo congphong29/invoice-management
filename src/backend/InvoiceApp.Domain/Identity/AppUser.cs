@@ -14,7 +14,7 @@ public class AppUser
 
     public string? DisplayName { get; set; }
     public string PasswordHash { get; set; } = string.Empty;
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime CreatedAt { get; set; }
     public List<RefreshToken> RefreshTokens { get; set; } = new();
 
     public static string NormalizeEmail(string email) => email.Trim().ToLowerInvariant();
@@ -32,12 +32,13 @@ public class RefreshToken
     public AppUser? User { get; set; }
     public string TokenHash { get; set; } = string.Empty;
     public string? DeviceName { get; set; }
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
-    public DateTime LastUsedAt { get; set; } = DateTime.UtcNow;
+    public DateTime CreatedAt { get; set; }
+    public DateTime LastUsedAt { get; set; }
     public DateTime ExpiresAt { get; set; }
     public DateTime? RevokedAt { get; set; }
 
-    public bool IsActive => RevokedAt is null && ExpiresAt > DateTime.UtcNow;
+    /// <summary>Time is passed in by the caller (injected clock), never read from the ambient system clock.</summary>
+    public bool IsActiveAt(DateTime utcNow) => RevokedAt is null && ExpiresAt > utcNow;
 
-    public void Revoke() => RevokedAt ??= DateTime.UtcNow;
+    public void Revoke(DateTime utcNow) => RevokedAt ??= utcNow;
 }

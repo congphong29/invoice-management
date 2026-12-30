@@ -9,7 +9,7 @@ namespace InvoiceApp.Infrastructure.Excel;
 /// Excel (.xlsx) export with ClosedXML. Headers and labels are English,
 /// like every other backend message.
 /// </summary>
-public class ClosedXmlExcelExporter : IExcelExporter
+public class ClosedXmlExcelExporter(TimeProvider clock) : IExcelExporter
 {
     public ExcelFile ExportInvoices(InvoiceType type, IReadOnlyList<Invoice> invoices)
     {
@@ -54,7 +54,7 @@ public class ClosedXmlExcelExporter : IExcelExporter
         ws.Columns().AdjustToContents();
         ws.SheetView.FreezeRows(1);
 
-        var fileName = $"invoices-{SanitizeFileName(type.Name)}-{DateTime.UtcNow:yyyyMMdd}.xlsx";
+        var fileName = $"invoices-{SanitizeFileName(type.Name)}-{clock.GetUtcNow():yyyyMMdd}.xlsx";
         return new ExcelFile(Save(workbook), fileName);
     }
 
@@ -102,7 +102,7 @@ public class ClosedXmlExcelExporter : IExcelExporter
         ws.Columns().AdjustToContents();
         ws.SheetView.FreezeRows(1);
 
-        var suffix = string.IsNullOrWhiteSpace(month) ? DateTime.UtcNow.ToString("yyyyMMdd") : month;
+        var suffix = string.IsNullOrWhiteSpace(month) ? clock.GetUtcNow().ToString("yyyyMMdd") : month;
         return new ExcelFile(Save(workbook), $"expenses-{suffix}.xlsx");
     }
 

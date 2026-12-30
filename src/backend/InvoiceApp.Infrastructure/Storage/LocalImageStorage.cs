@@ -9,7 +9,7 @@ namespace InvoiceApp.Infrastructure.Storage;
 /// Images are only served through authenticated, owner-checked endpoints;
 /// there is no public static /uploads route.
 /// </summary>
-public class LocalImageStorage(IHostEnvironment env) : IImageStorage
+public class LocalImageStorage(IHostEnvironment env, TimeProvider clock, IIdGenerator idGenerator) : IImageStorage
 {
     private string UploadsRoot => Path.Combine(env.ContentRootPath, "uploads");
 
@@ -20,7 +20,7 @@ public class LocalImageStorage(IHostEnvironment env) : IImageStorage
         Directory.CreateDirectory(dir);
 
         var ext = Path.GetExtension(originalFileName).ToLowerInvariant();
-        var storedName = $"{DateTime.UtcNow:yyyyMMddHHmmss}_{Guid.NewGuid():N}{ext}";
+        var storedName = $"{clock.GetUtcNow():yyyyMMddHHmmss}_{idGenerator.NewGuid():N}{ext}";
         var fullPath = Path.Combine(dir, storedName);
         await using (var stream = File.Create(fullPath))
         {

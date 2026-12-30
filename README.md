@@ -45,7 +45,17 @@ gồm chi phí thêm).
   SHA-256 hash trong DB, xoay vòng mỗi lần refresh, thu hồi được từng phiên).
 - **Client:** **Vue 3 + Vite + TypeScript** (`src/clients/web`).
 - **Kiến trúc backend:** DDD + N-layer (Domain → Application → Infrastructure → Api),
-  DI qua constructor injection, SOLID/clean code. **Quy ước ngôn ngữ:** mọi message
+  DI qua constructor injection, SOLID/clean code. Mọi service đăng ký theo
+  **interface** tại composition root (`AddApplication()` / `AddInfrastructure()`):
+  controller và service chỉ phụ thuộc abstraction (`IAuthService`, `IInvoiceService`,
+  repository/parser/storage ports...), không `new` concrete service, không đọc
+  `IConfiguration` rải rác (bind một lần thành `IOptions<JwtOptions>` /
+  `IOptions<ParserOptions>`), không dùng `DateTime.UtcNow`/`Guid.NewGuid` trực tiếp
+  trong logic (inject `TimeProvider` / `IIdGenerator`). Lifetime: DbContext +
+  repository + unit of work + use-case service = **Scoped**; service stateless
+  (parser, Excel exporter, image storage, password hasher, signing-key provider,
+  clock) = **Singleton**. `new` chỉ còn cho domain entity/DTO/exception và object
+  của thư viện (Claim, XLWorkbook...). **Quy ước ngôn ngữ:** mọi message
   phía backend (API error, log, exception), comment/ghi chú trong code đều bằng
   **tiếng Anh**; API trả `{ code, message }` với error code ổn định
   (vd `IMAGE_PARSED_READ_ONLY`). Chỉ **client** mới hiển thị message/lỗi bằng

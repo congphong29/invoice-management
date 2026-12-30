@@ -8,7 +8,7 @@ namespace InvoiceApp.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/invoice-types/{typeId:int}/invoices")]
-public class InvoicesController(InvoiceService invoices) : ControllerBase
+public class InvoicesController(IInvoiceService invoices) : ControllerBase
 {
     private const string XlsxContentType =
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

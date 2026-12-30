@@ -2,7 +2,6 @@ using System.Net.Mail;
 using InvoiceApp.Application.Abstractions;
 using InvoiceApp.Application.Common;
 using InvoiceApp.Application.Dtos;
-using InvoiceApp.Domain.Expenses;
 using InvoiceApp.Domain.Identity;
 
 namespace InvoiceApp.Application.Services;
@@ -14,18 +13,12 @@ namespace InvoiceApp.Application.Services;
 public class AuthService(
     IUserRepository users,
     ISessionRepository sessions,
-    IExpenseCategoryRepository categories,
+    IDefaultExpenseCategorySeeder categorySeeder,
     ITokenService tokens,
     IPasswordHasher passwordHasher,
-    IUnitOfWork unitOfWork)
+    IUnitOfWork unitOfWork,
+    TimeProvider clock) : IAuthService
 {
-    // Default expense categories seeded per user at registration.
-    // These are user-facing data, so the names stay Vietnamese.
-    private static readonly (string Name, string Icon)[] DefaultExpenseCategories =
-    [
-        ("Ăn uống", "🍜"), ("Mua sắm", "🛍️"), ("Đồ gia dụng", "🏠"),
-        ("Đi lại", "🚗"), ("Hóa đơn dịch vụ", "💡"), ("Khác", "🧾")
-    ];
 
     public async Task<AuthResponse> RegisterAsync(RegisterRequest req, CancellationToken ct)
     {
@@ -44,19 +37,13 @@ public class AuthService(
             Email = email,
             NormalizedEmail = normalized,
             DisplayName = string.IsNullOrWhiteSpace(req.DisplayName) ? null : req.DisplayName.Trim(),
-            PasswordHash = passwordHasher.Hash(req.Password)
+            PasswordHash = passwordHasher.Hash(req.Password),
+            CreatedAt = clock.GetUtcNow().UtcDateTime
         };
         users.Add(user);
         await unitOfWork.SaveChangesAsync(ct);
 
-        categories.AddRange(DefaultExpenseCategories.Select(s => new ExpenseCategory
-        {
-            UserId = user.Id,
-            Name = s.Name,
-            Icon = s.Icon,
-            IsSeeded = true
-        }));
-        await unitOfWork.SaveChangesAsync(ct);
+        await categorySeeder.SeedAsync(user.Id, ct);
 
         var issued = await tokens.CreateSessionAsync(user, req.DeviceName, ct);
         return ToResponse(issued, user);
@@ -105,7 +92,7 @@ public class AuthService(
     {
         var session = await sessions.GetOwnedAsync(sessionId, userId, ct)
             ?? throw AppException.NotFound(ErrorCodes.SessionNotFound, "The session was not found.");
-        session.Revoke();
+        session.Revoke(clock.GetUtcNow().UtcDateTime);
         await unitOfWork.SaveChangesAsync(ct);
     }
 

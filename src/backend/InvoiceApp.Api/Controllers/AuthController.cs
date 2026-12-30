@@ -12,7 +12,7 @@ namespace InvoiceApp.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/auth")]
-public class AuthController(AuthService auth) : ControllerBase
+public class AuthController(IAuthService auth) : ControllerBase
 {
     [HttpPost("register")]
     [AllowAnonymous]

@@ -11,7 +11,8 @@ public class InvoiceProcessingService(
     IInvoiceParser parser,
     IImageStorage storage,
     IUnitOfWork unitOfWork,
-    ILogger<InvoiceProcessingService> logger)
+    TimeProvider clock,
+    ILogger<InvoiceProcessingService> logger) : IInvoiceProcessingService
 {
     public async Task<Invoice> ParseAndSaveAsync(Invoice invoice, CancellationToken ct = default)
     {
@@ -23,14 +24,14 @@ public class InvoiceProcessingService(
             if (string.IsNullOrEmpty(invoice.ImagePath))
                 throw new ParseException(ErrorCodes.RowHasNoValidImage, "This invoice has no valid image to read.");
             var fullPath = storage.ResolveFullPath(invoice.ImagePath);
-            if (fullPath is null || !File.Exists(fullPath))
+            if (fullPath is null || !storage.Exists(invoice.ImagePath))
                 throw new ParseException(ErrorCodes.StoredImageMissing, $"The stored image file was not found: {invoice.ImagePath}");
 
             var parsed = await parser.ParseAsync(fullPath, invoice.OriginalFileName ?? string.Empty, ct);
             invoice.ApplyParsedData(
                 parsed.Vendor, parsed.InvoiceNumber, parsed.InvoiceDate,
                 parsed.SubTotal, parsed.TaxAmount, parsed.TotalAmount,
-                parsed.Currency, parsed.RawJson);
+                parsed.Currency, parsed.RawJson, clock.GetUtcNow().UtcDateTime);
         }
         catch (ParseException ex)
         {
@@ -53,7 +54,8 @@ public class ExpenseProcessingService(
     IExpenseParser parser,
     IImageStorage storage,
     IUnitOfWork unitOfWork,
-    ILogger<ExpenseProcessingService> logger)
+    TimeProvider clock,
+    ILogger<ExpenseProcessingService> logger) : IExpenseProcessingService
 {
     public async Task<Expense> ParseAndSaveAsync(Expense expense, CancellationToken ct = default)
     {
@@ -65,7 +67,7 @@ public class ExpenseProcessingService(
             if (string.IsNullOrEmpty(expense.ImagePath))
                 throw new ParseException(ErrorCodes.RowHasNoValidImage, "This expense has no valid image to parse.");
             var fullPath = storage.ResolveFullPath(expense.ImagePath);
-            if (fullPath is null || !File.Exists(fullPath))
+            if (fullPath is null || !storage.Exists(expense.ImagePath))
                 throw new ParseException(ErrorCodes.StoredImageMissing, $"The stored image file was not found: {expense.ImagePath}");
 
             var parsed = await parser.ParseAsync(fullPath, expense.OriginalFileName ?? string.Empty, ct);
@@ -84,7 +86,7 @@ public class ExpenseProcessingService(
             expense.Status = ExpenseStatus.Parsed;
             expense.ErrorCode = null;
             expense.ErrorMessage = null;
-            expense.ParsedAt = DateTime.UtcNow;
+            expense.ParsedAt = clock.GetUtcNow().UtcDateTime;
         }
         catch (ParseException ex)
         {

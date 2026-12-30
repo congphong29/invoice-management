@@ -8,7 +8,7 @@ namespace InvoiceApp.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/expenses")]
-public class ExpensesController(ExpenseService expenses) : ControllerBase
+public class ExpensesController(IExpenseService expenses, IExpenseSummaryService summary) : ControllerBase
 {
     private const string XlsxContentType =
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -71,7 +71,7 @@ public class ExpensesController(ExpenseService expenses) : ControllerBase
     /// <summary>Totals by category (within the month when given) and by month.</summary>
     [HttpGet("summary")]
     public async Task<ActionResult<ExpenseSummaryDto>> Summary([FromQuery] string? month, CancellationToken ct) =>
-        Ok(await expenses.SummaryAsync(User.GetUserId(), month, ct));
+        Ok(await summary.SummaryAsync(User.GetUserId(), month, ct));
 
     /// <summary>Exports expenses to Excel, optionally filtered by month/category.</summary>
     [HttpGet("export-excel")]

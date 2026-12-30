@@ -9,7 +9,8 @@ namespace InvoiceApp.Application.Services;
 public class InvoiceTypeService(
     IInvoiceTypeRepository types,
     IImageStorage storage,
-    IUnitOfWork unitOfWork)
+    IUnitOfWork unitOfWork,
+    TimeProvider clock) : IInvoiceTypeService
 {
     public async Task<List<InvoiceTypeDto>> ListAsync(int userId, CancellationToken ct)
     {
@@ -29,7 +30,7 @@ public class InvoiceTypeService(
         if (await types.NameExistsAsync(userId, name, excludeId: null, ct))
             throw AlreadyExists(name);
 
-        var type = new InvoiceType { UserId = userId, Name = name, Description = req.Description?.Trim() };
+        var type = new InvoiceType { UserId = userId, Name = name, Description = req.Description?.Trim(), CreatedAt = clock.GetUtcNow().UtcDateTime };
         types.Add(type);
         await unitOfWork.SaveChangesAsync(ct);
         return ToDto(type);
@@ -80,13 +81,13 @@ public class InvoiceTypeService(
 public class InvoiceService(
     IInvoiceTypeRepository types,
     IInvoiceRepository invoices,
-    InvoiceProcessingService processing,
+    IInvoiceProcessingService processing,
     IImageStorage storage,
     IExcelExporter excel,
-    IUnitOfWork unitOfWork)
+    IImageFileValidator imageValidator,
+    IUnitOfWork unitOfWork,
+    TimeProvider clock) : IInvoiceService
 {
-    private static readonly HashSet<string> AllowedExtensions =
-        new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp" };
 
     public async Task<List<InvoiceDto>> ListByTypeAsync(int userId, int typeId, CancellationToken ct)
     {
@@ -111,14 +112,15 @@ public class InvoiceService(
                 InvoiceTypeId = typeId,
                 Source = InvoiceSource.Image,
                 OriginalFileName = file.FileName,
-                Status = InvoiceStatus.Pending
+                Status = InvoiceStatus.Pending,
+                CreatedAt = clock.GetUtcNow().UtcDateTime
             };
 
-            if (!AllowedExtensions.Contains(Path.GetExtension(file.FileName)))
+            if (!imageValidator.IsSupported(file.FileName))
             {
                 invoice.MarkParseError(
                     ErrorCodes.UnsupportedImageFile,
-                    $"File '{file.FileName}' is not a supported image ({string.Join(", ", AllowedExtensions)}).");
+                    $"File '{file.FileName}' is not a supported image ({imageValidator.SupportedExtensionsText}).");
                 invoices.Add(invoice);
                 await unitOfWork.SaveChangesAsync(ct);
                 created.Add(invoice);
@@ -151,7 +153,8 @@ public class InvoiceService(
             UserId = userId,
             InvoiceTypeId = typeId,
             Source = InvoiceSource.Manual,
-            Status = InvoiceStatus.Manual
+            Status = InvoiceStatus.Manual,
+            CreatedAt = clock.GetUtcNow().UtcDateTime
         };
         ApplyManual(invoice, req);
         invoices.Add(invoice);
@@ -233,7 +236,7 @@ public class InvoiceService(
         var fullPath = storage.ResolveFullPath(relativePath);
         if (fullPath is null)
             throw AppException.NotFound(ErrorCodes.ImageNotFound, "The image was not found.");
-        if (!File.Exists(fullPath))
+        if (!storage.Exists(relativePath))
             throw AppException.NotFound(ErrorCodes.StoredImageMissing, "The image file no longer exists on the server.");
         return fullPath;
     }
