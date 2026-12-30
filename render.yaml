@@ -1,25 +1,25 @@
-# Deploy demo free trên Render (https://render.com) — Blueprint này tạo:
-# 1) Backend .NET 10 chạy Docker (web service free)
-# 2) Frontend Vue 3 static site (free)
-# Lưu ý: free tier ngủ khi không dùng (request đầu chậm ~30-60s),
-# disk ephemeral: SQLite + ảnh upload mất khi redeploy.
+# Free demo deploy on Render (https://render.com). This Blueprint creates:
+# 1) .NET 10 backend running in Docker (free web service)
+# 2) Vue 3 client as a static site (free)
+# Note: the free tier sleeps when idle (first request takes ~30-60s) and
+# the disk is ephemeral: SQLite + uploaded images are lost on redeploy.
 services:
   - type: web
     name: invoice-app-api
     runtime: docker
-    dockerfilePath: ./backend/Dockerfile
-    dockerContext: ./backend
+    dockerfilePath: ./src/backend/Dockerfile
+    dockerContext: ./src/backend
     plan: free
     healthCheckPath: /health
     envVars:
       - key: InvoiceParser__Provider
         value: Mock
-      # Bỏ comment + điền key thật trong dashboard Render khi muốn parse thật:
+      # Uncomment and set the real key in the Render dashboard for real parsing:
       # - key: InvoiceParser__Provider
       #   value: OpenAI
       # - key: OPENAI_API_KEY
       #   sync: false
-      # BẮT BUỘC: đặt trong dashboard Render, chuỗi ngẫu nhiên >= 32 ký tự
+      # REQUIRED: set in the Render dashboard, random string >= 32 characters
       - key: Jwt__Key
         sync: false
       - key: Cors__AllowedOrigins__0
@@ -28,8 +28,8 @@ services:
   - type: web
     name: invoice-app-web
     runtime: static
-    buildCommand: cd frontend && npm install && npm run build
-    staticPublishPath: ./frontend/dist
+    buildCommand: cd src/clients/web && npm install && npm run build
+    staticPublishPath: ./src/clients/web/dist
     envVars:
       - key: VITE_API_BASE_URL
         value: https://invoice-app-api.onrender.com

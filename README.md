@@ -38,12 +38,19 @@ gồm chi phí thêm).
 
 - **Backend:** ASP.NET Core Web API, **.NET 10** (`net10.0`), EF Core + **SQLite**
   (demo; chuyển Postgres chỉ cần đổi provider + connection string), ảnh lưu local
-  trong `backend/InvoiceApp.Api/uploads/{userId}/...` và chỉ tải qua endpoint có
+  trong `src/backend/InvoiceApp.Api/uploads/{userId}/...` và chỉ tải qua endpoint có
   auth + kiểm tra chủ sở hữu, xuất Excel bằng ClosedXML.
 - **Auth:** mật khẩu hash PBKDF2-HMAC-SHA256 (210.000 vòng, salt riêng từng user);
   JWT access token 30 phút + refresh token 30 ngày riêng từng thiết bị (chỉ lưu
   SHA-256 hash trong DB, xoay vòng mỗi lần refresh, thu hồi được từng phiên).
-- **Frontend:** **Vue 3 + Vite + TypeScript**.
+- **Client:** **Vue 3 + Vite + TypeScript** (`src/clients/web`).
+- **Kiến trúc backend:** DDD + N-layer (Domain → Application → Infrastructure → Api),
+  DI qua constructor injection, SOLID/clean code. **Quy ước ngôn ngữ:** mọi message
+  phía backend (API error, log, exception), comment/ghi chú trong code đều bằng
+  **tiếng Anh**; API trả `{ code, message }` với error code ổn định
+  (vd `IMAGE_PARSED_READ_ONLY`). Chỉ **client** mới hiển thị message/lỗi bằng
+  **tiếng Việt** (map từ error code trong `src/clients/web/src/api.ts`,
+  code chưa có bản dịch thì hiện message tiếng Anh gốc).
 - **Parse hóa đơn/chi tiêu:** interface `IInvoiceParser` + `IExpenseParser`
   (hóa đơn siêu thị/nhà hàng) — cắm provider qua config chung:
   - `Mock` (mặc định): dữ liệu giả lập, không cần API key. Tên file chứa `error`
@@ -54,26 +61,27 @@ gồm chi phí thêm).
 
 ```
 invoice-app/
-├── backend/
-│   ├── Dockerfile                 # build + chạy API bằng Docker
-│   └── InvoiceApp.Api/
-│       ├── Program.cs             # DI, CORS, SQLite, JWT auth, chọn parser
-│       ├── Controllers/           # Auth (đăng ký/đăng nhập/phiên thiết bị),
-│       │                          # InvoiceTypes/Invoices, ExpenseCategories/
-│       │                          # Expenses, Images (tải ảnh có auth)
-│       ├── Data/AppDbContext.cs   # EF Core
-│       ├── Models/                # AppUser, RefreshToken, InvoiceType,
-│       │                          # Invoice (1 hình = 1 dòng), ExpenseCategory, Expense
-│       ├── Services/              # AuthServices (PBKDF2 + JWT/refresh),
-│       │                          # IInvoiceParser/IExpenseParser, Mock/OpenAI
-│       │                          # parser, Invoice/ExpenseProcessingService
-│       └── Dtos/Dtos.cs
-├── frontend/
-│   └── src/                       # App.vue (tab Hóa đơn), ExpensesView.vue
-│                                  # (tab Chi tiêu), AuthView.vue (đăng nhập/
-│                                  # đăng ký), AuthImage.vue (ảnh cần token),
-│                                  # api.ts (auth + refresh tự động), style.css
-├── render.yaml                    # Blueprint deploy free trên Render
+├── src/
+│   ├── backend/                       # .NET 10, DDD + N-layer
+│   │   ├── InvoiceApp.sln
+│   │   ├── Dockerfile                 # build + chạy API bằng Docker
+│   │   ├── InvoiceApp.Domain/         # entities + domain rules, không phụ thuộc framework
+│   │   │                              # (Identity / Invoices / Expenses)
+│   │   ├── InvoiceApp.Application/    # use cases (Auth/Invoice/Expense services),
+│   │   │                              # DTOs, ports (IInvoiceParser, repositories,
+│   │   │                              # ITokenService, IImageStorage, IExcelExporter),
+│   │   │                              # error codes + AppException
+│   │   ├── InvoiceApp.Infrastructure/ # EF Core DbContext + repositories, Mock/OpenAI
+│   │   │                              # parser, PBKDF2 + JWT token service, local image
+│   │   │                              # storage, ClosedXML Excel export
+│   │   └── InvoiceApp.Api/            # controllers mỏng, Program.cs (composition root),
+│   │                                  # middleware map lỗi -> { code, message } tiếng Anh
+│   └── clients/
+│       └── web/                       # Vue 3 + Vite + TypeScript
+│           └── src/                   # App.vue (tab Hóa đơn), ExpensesView.vue
+│                                      # (tab Chi tiêu), AuthView.vue, AuthImage.vue,
+│                                      # api.ts (auth + refresh + map error code -> tiếng Việt)
+├── render.yaml                        # Blueprint deploy free trên Render
 └── README.md
 ```
 
@@ -84,16 +92,16 @@ Yêu cầu: .NET 10 SDK, Node.js 20+.
 Backend (terminal 1):
 
 ```bash
-cd backend/InvoiceApp.Api
+cd src/backend/InvoiceApp.Api
 dotnet run --urls http://localhost:5000
 # API: http://localhost:5000  |  OpenAPI: http://localhost:5000/openapi/v1.json
 # DB SQLite + uploads tự tạo khi chạy lần đầu.
 ```
 
-Frontend (terminal 2):
+Client web (terminal 2):
 
 ```bash
-cd frontend
+cd src/clients/web
 npm install
 npm run dev
 # Mở http://localhost:5173 (Vite proxy /api -> localhost:5000)
@@ -119,17 +127,18 @@ InvoiceParser__Provider=OpenAI OPENAI_API_KEY=sk-... dotnet run --urls http://lo
 | `InvoiceParser__Provider` | `Mock` hoặc `OpenAI` | `Mock` |
 | `OPENAI_API_KEY` | Key cho parser OpenAI | — |
 | `InvoiceParser__OpenAiModel` | Model vision | `gpt-4o-mini` |
-| `Cors__AllowedOrigins__0` | Origin frontend được phép gọi API | `http://localhost:5173` |
+| `Cors__AllowedOrigins__0` | Origin client được phép gọi API | `http://localhost:5173` |
 | `Jwt__Key` | **Bắt buộc khi deploy**: khóa ký JWT, chuỗi ngẫu nhiên ≥ 32 ký tự | dev: key mặc định (chỉ Development); production thiếu key sẽ từ chối khởi động |
 | `Jwt__Issuer` / `Jwt__Audience` | Issuer/audience của JWT | `InvoiceApp.Api` / `InvoiceApp.Web` |
 | `Jwt__AccessTokenMinutes` / `Jwt__RefreshTokenDays` | Hạn access/refresh token | `30` phút / `30` ngày |
-| `VITE_API_BASE_URL` (frontend, lúc build) | URL backend khi deploy static | rỗng = dùng proxy dev |
+| `VITE_API_BASE_URL` (client web, lúc build) | URL backend khi deploy static | rỗng = dùng proxy dev |
 
 ## API chính
 
 Mọi endpoint dưới đây (trừ auth đăng ký/đăng nhập/refresh và `/health`) đều
 cần header `Authorization: Bearer <accessToken>` và chỉ trả dữ liệu của tài
-khoản hiện tại.
+khoản hiện tại. Lỗi trả về dạng `{ code, message }`: `code` ổn định để client
+map sang tiếng Việt, `message` luôn bằng tiếng Anh.
 
 | Method | Đường dẫn | Mô tả |
 |---|---|---|
@@ -166,7 +175,7 @@ khoản hiện tại.
 
 Khuyến nghị **Render** (https://render.com): uy tín, free tier có Docker web
 service + static site, tên miền dạng `*.onrender.com` (xấu cũng không sao vì demo).
-Repo đã kèm `render.yaml` (Blueprint) + `backend/Dockerfile`:
+Repo đã kèm `render.yaml` (Blueprint) + `src/backend/Dockerfile`:
 
 1. Push code lên GitHub (chỉ khi bạn quyết định — hiện tại **chưa push**).
 2. Render Dashboard → New → Blueprint → chọn repo → Apply.
@@ -184,7 +193,7 @@ Giới hạn free tier cần biết:
 - Disk ephemeral: SQLite + ảnh upload **mất khi redeploy/restart**. Demo thì ok;
   dùng thật nên chuyển Postgres (Neon/Supabase free) + object storage (Cloudflare R2/S3)
   cho ảnh — code đã tách DbContext/parser nên đổi không khó.
-- Lựa chọn free khác: frontend Cloudflare Pages/Vercel/Netlify (static, rất tốt),
+- Lựa chọn free khác: client web Cloudflare Pages/Vercel/Netlify (static, rất tốt),
   backend Railway/Fly.io (free credit/hạn mức thay đổi theo thời gian) hoặc
   Azure App Service F1 (không hỗ trợ Docker/Linux container ở F1, cân nhắc kỹ).
 
@@ -192,7 +201,7 @@ Giới hạn free tier cần biết:
 
 - DB demo dùng `EnsureCreated()` cho gọn; DB cũ được nâng cấp khi khởi động
   (tạo bảng `Users`/`RefreshTokens`/chi tiêu, thêm cột `UserId`/`Source`/
-  `ExtraFee`/`ExtraFeeNote`, đổi index tên duy nhất thành duy nhất theo user).
+  `ExtraFee`/`ExtraFeeNote`/`ErrorCode`, đổi index tên duy nhất thành duy nhất theo user).
   **Dữ liệu có trước khi có auth nhận `UserId = 0`** nên không tài khoản nào
   thấy nữa (an toàn hơn gán bừa); muốn giữ, sau khi đăng ký hãy tự chạy
   `UPDATE InvoiceTypes SET UserId = <id của bạn>;` (tương tự `Invoices`,
@@ -205,5 +214,8 @@ Giới hạn free tier cần biết:
   trường nhập tay nên sửa trực tiếp được. Nếu sau này muốn "chuyển dòng ảnh
   thành nhập tay để sửa", đó là tính năng riêng cần quyết định thêm.
 - Thêm provider parse khác (Azure Document Intelligence, Google Vision, OCR local…):
-  implement `IInvoiceParser`, throw `InvoiceParseException` với thông báo tiếng Việt
-  rõ ràng khi lỗi, đăng ký trong `Program.cs` theo config.
+  implement `IInvoiceParser`/`IExpenseParser` (Application layer) trong
+  Infrastructure, throw `ParseException` với error code ổn định + message
+  **tiếng Anh** khi lỗi, đăng ký trong `InvoiceApp.Infrastructure/DependencyInjection.cs`
+  theo config; thêm bản dịch tiếng Việt cho code mới trong
+  `src/clients/web/src/api.ts` (`ERROR_MESSAGES_VI`).
