@@ -8,8 +8,11 @@
   <ItemGroup>
     <ProjectReference Include="..\InvoiceApp.Application\InvoiceApp.Application.csproj" />
     <ProjectReference Include="..\InvoiceApp.Domain\InvoiceApp.Domain.csproj" />
-    <!-- Shared framework: configuration, logging, hosting abstractions and JWT types. -->
+    <!-- Shared framework: configuration, logging and hosting abstractions.
+         JwtBearer/IdentityModel types are NOT in the shared framework,
+         so the JwtBearer package is referenced explicitly below. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.0">
       <PrivateAssets>all</PrivateAssets>
