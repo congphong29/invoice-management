@@ -117,12 +117,23 @@ public class DatabaseInitializer(AppDbContext db) : IDatabaseInitializer
         var conn = db.Database.GetDbConnection();
         if (conn.State != System.Data.ConnectionState.Open) conn.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'";
+        cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info(@table) WHERE name = @column";
+        var tableParam = cmd.CreateParameter();
+        tableParam.ParameterName = "@table";
+        tableParam.Value = table;
+        cmd.Parameters.Add(tableParam);
+        var columnParam = cmd.CreateParameter();
+        columnParam.ParameterName = "@column";
+        columnParam.Value = column;
+        cmd.Parameters.Add(columnParam);
         var exists = Convert.ToInt64(cmd.ExecuteScalar()) > 0;
         if (!exists)
         {
-            // Table/column names are internal constants, never user input.
+            // Identifiers cannot be SQL parameters; table/column/definition are
+            // internal constants from this class, never user input.
+#pragma warning disable EF1002 // Possible SQL injection: internal constant identifiers only.
             db.Database.ExecuteSqlRaw($"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {definition}");
+#pragma warning restore EF1002
         }
     }
 }
