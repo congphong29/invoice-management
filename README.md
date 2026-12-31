@@ -67,6 +67,19 @@ gồm chi phí thêm).
     hoặc `loi` sẽ cố tình parse lỗi để demo luồng báo lỗi/retry.
   - `OpenAI`: vision thật (gpt-4o-mini), cần `OPENAI_API_KEY`.
 
+Version package chính (theo `.csproj` / `package.json` hiện tại):
+
+| Thành phần | Version |
+|---|---|
+| ASP.NET Core / EF Core Sqlite / JwtBearer / OpenApi | 10.0.0 (`net10.0`) |
+| ClosedXML (xuất Excel) | 0.105.0 |
+| Microsoft.OpenApi (pin bản vá bảo mật) | 2.7.5 |
+| SQLitePCLRaw.lib.e_sqlite3 (pin bản vá bảo mật) | 2.1.13 |
+| System.Security.Cryptography.Pkcs (pin bản vá bảo mật) | 10.0.13 |
+| Vue | ^3.5.13 |
+| Vite / @vitejs/plugin-vue | ^6.0.7 / ^5.2.1 |
+| TypeScript / vue-tsc | ^5.7.2 / ^2.2.0 |
+
 ## Cấu trúc
 
 ```
@@ -95,9 +108,149 @@ invoice-app/
 └── README.md
 ```
 
+## Sơ đồ hệ thống & workflow
+
+### 1. Sơ đồ tổng hợp hệ thống
+
+```mermaid
+flowchart LR
+    User["Người dùng<br/>(trình duyệt)"] --> Web["Client Vue 3 + Vite<br/>src/clients/web :5173"]
+    Web -->|"REST /api + JWT Bearer<br/>(dev: Vite proxy)"| Api["ASP.NET Core API .NET 10<br/>InvoiceApp.Api :5000"]
+    Api --> App["Application<br/>use-case services + ports"]
+    App --> Dom["Domain<br/>entities + domain rules"]
+    App -->|"interface (port)"| Infra["Infrastructure<br/>EF Core, parser, auth, Excel, storage"]
+    Infra --> DB[("SQLite<br/>invoice-app.db")]
+    Infra --> Files[("uploads/userId/<br/>ảnh hóa đơn + bill")]
+    Infra --> Parser{"InvoiceParser:Provider"}
+    Parser -->|Mock| Mock["Mock parser<br/>dữ liệu giả lập"]
+    Parser -->|OpenAI| OpenAI["OpenAI vision<br/>gpt-4o-mini"]
+    Infra --> Excel["ClosedXML<br/>file .xlsx"]
+```
+
+### 2. Sơ đồ kiến trúc layer (chiều phụ thuộc)
+
+```mermaid
+flowchart TD
+    Api["InvoiceApp.Api<br/>controllers, Program.cs composition root,<br/>ExceptionHandlingMiddleware"] --> App
+    Api --> Infra
+    Infra["InvoiceApp.Infrastructure<br/>AppDbContext, repositories, Mock/OpenAI parser,<br/>PBKDF2 + JWT, LocalImageStorage, ClosedXML"] --> App
+    Infra --> Dom
+    App["InvoiceApp.Application<br/>IAuthService, IInvoiceService, IExpenseService...,<br/>DTOs, ports, ErrorCodes"] --> Dom
+    Dom["InvoiceApp.Domain<br/>AppUser, Invoice, Expense + domain rules<br/>không phụ thuộc framework"]
+```
+
+Quy tắc: mũi tên là chiều tham chiếu project. Domain không biết gì về
+framework; Application chỉ phụ thuộc Domain và định nghĩa **port**
+(interface); Infrastructure implement port; Api là composition root duy nhất
+đăng ký DI (`AddApplication()` + `AddInfrastructure()` trong `Program.cs`).
+
+### 3. Workflow đăng ký / đăng nhập đa thiết bị + refresh token
+
+```mermaid
+flowchart TD
+    A["Đăng ký email + mật khẩu"] --> B["Hash PBKDF2 210.000 vòng<br/>+ seed 6 danh mục chi tiêu riêng"]
+    B --> C["Cấp access token 30 phút<br/>+ refresh token 30 ngày (phiên thiết bị này)"]
+    D["Đăng nhập ở thiết bị khác"] --> E["Tạo phiên MỚI<br/>không đá phiên thiết bị cũ"]
+    E --> C
+    C --> F{"Access token hết hạn?"}
+    F -->|Chưa| G["Gọi API với Bearer token"]
+    F -->|Rồi| H["POST /api/auth/refresh"]
+    H --> I["Refresh token xoay vòng:<br/>token cũ vô hiệu, cấp cặp token mới"]
+    I --> G
+    G --> J["Xem / thu hồi từng phiên<br/>GET + DELETE /api/auth/sessions"]
+    G --> K["Đăng xuất: chỉ thu hồi<br/>phiên thiết bị hiện tại"]
+```
+
+### 4. Workflow upload ảnh hóa đơn, parse, lỗi/thử lại, Excel
+
+```mermaid
+flowchart TD
+    A["Chọn loại hóa đơn"] --> B["Kéo-thả / Ctrl+V / chọn nhiều ảnh"]
+    B --> C["POST multipart files<br/>mỗi ảnh = 1 dòng, trạng thái pending"]
+    C --> D["Lưu ảnh uploads/userId/<br/>+ gọi IInvoiceParser"]
+    D --> E{"Parse thành công?"}
+    E -->|Có| F["parsed: ngày, số HĐ, nhà cung cấp,<br/>MST, trước thuế, VAT, tổng tiền"]
+    E -->|Không| G["error + errorCode + lý do<br/>hiện rõ trên từng dòng"]
+    G --> H["Đọc lại hình ảnh gốc<br/>POST reparse"]
+    H --> D
+    F --> I["Nhập Chi phí thêm nếu có<br/>tổng gồm = tổng gốc + chi phí thêm"]
+    I --> J["Xuất Excel theo loại<br/>mỗi hình 1 dòng"]
+```
+
+### 5. Sequence diagram: luồng upload - parse một ảnh
+
+```mermaid
+sequenceDiagram
+    actor U as Người dùng
+    participant W as Client Vue
+    participant C as InvoicesController
+    participant S as IInvoiceService
+    participant P as IInvoiceParser
+    participant R as Repository + SQLite
+    U->>W: Kéo-thả ảnh vào loại hóa đơn
+    W->>C: POST /api/invoice-types/typeId/invoices (multipart)
+    C->>S: UploadAsync(userId, typeId, files)
+    S->>R: Lưu dòng pending + đường dẫn ảnh
+    S->>P: ParseAsync(ảnh)
+    alt Parse thành công
+        P-->>S: ParsedInvoice (số HĐ, tổng tiền...)
+        S->>R: Cập nhật dòng parsed
+    else Parse lỗi
+        P-->>S: ParseException (error code tiếng Anh)
+        S->>R: Cập nhật dòng error + errorCode
+    end
+    S-->>C: parsedCount / errorCount + từng dòng
+    C-->>W: JSON kết quả
+    W-->>U: Bảng hóa đơn, dòng lỗi tô đỏ + nút Đọc lại
+```
+
+### 6. Workflow nhập tay + Chi phí thêm
+
+```mermaid
+flowchart TD
+    A["Nhập tay hóa đơn<br/>POST invoices/manual"] --> B["Trạng thái manual<br/>sửa trực tiếp bằng PUT bất cứ lúc nào"]
+    C["Hóa đơn parse từ ảnh<br/>trạng thái parsed/error"] --> D{"Muốn sửa trường đã parse?"}
+    D -->|Sửa tay| E["API chặn 409<br/>IMAGE_PARSED_READ_ONLY"]
+    D -->|Đúng cách| F["Đọc lại hình ảnh gốc<br/>POST reparse"]
+    B --> G["Chi phí thêm nhập tay<br/>PATCH extra-fee"]
+    C --> G
+    G --> H["grandTotal = totalAmount + extraFee<br/>hiện ở UI, API và Excel"]
+```
+
+### 7. Workflow chi tiêu: nhập tay / ảnh bill, tổng tháng
+
+```mermaid
+flowchart TD
+    A["Chọn danh mục chi tiêu<br/>(seed sẵn hoặc tự tạo)"] --> B{"Cách nhập"}
+    B -->|Nhập tay nhanh| C["Ngày, mô tả, số tiền, nơi chi,<br/>phương thức thanh toán"]
+    B -->|Ảnh bill siêu thị/nhà hàng| D["Upload nhiều ảnh, mỗi ảnh 1 dòng<br/>parse nơi chi, tổng tiền, món chính"]
+    D --> E{"Parse lỗi?"}
+    E -->|Có| F["error + lý do, Đọc lại hình ảnh"]
+    E -->|Không| G["parsed"]
+    C --> H["Danh sách khoản chi<br/>lọc theo tháng / danh mục"]
+    G --> H
+    H --> I["GET /api/expenses/summary<br/>tổng theo danh mục + theo tháng"]
+    H --> J["Xuất Excel chi tiêu"]
+```
+
 ## Chạy local
 
-Yêu cầu: .NET 10 SDK, Node.js 20+.
+Yêu cầu môi trường:
+
+| Công cụ | Version | Kiểm tra |
+|---|---|---|
+| .NET SDK | 10.x (project `net10.0`) | `dotnet --list-sdks` |
+| Node.js | 20+ (kèm npm) | `node --version` |
+| Git | bất kỳ bản mới | `git --version` |
+
+Clone và build toàn bộ backend trước (build ở thư mục chứa solution để kiểm
+tra cả 4 project):
+
+```bash
+git clone https://github.com/congphong29/invoice-management.git
+cd invoice-management/src/backend
+dotnet build InvoiceApp.sln
+```
 
 Backend (terminal 1):
 
@@ -105,8 +258,13 @@ Backend (terminal 1):
 cd src/backend/InvoiceApp.Api
 dotnet run --urls http://localhost:5000
 # API: http://localhost:5000  |  OpenAPI: http://localhost:5000/openapi/v1.json
-# DB SQLite + uploads tự tạo khi chạy lần đầu.
+# Health check: http://localhost:5000/health
+# DB SQLite (invoice-app.db) + thư mục uploads/ tự tạo cạnh project Api
+# khi chạy lần đầu.
 ```
+
+Windows PowerShell chạy tương tự, chỉ khác dấu đường dẫn (`src\backend\...`)
+và cách đặt biến môi trường (`$env:Jwt__Key = "..."` trước lệnh `dotnet run`).
 
 Client web (terminal 2):
 
@@ -187,7 +345,7 @@ Khuyến nghị **Render** (https://render.com): uy tín, free tier có Docker w
 service + static site, tên miền dạng `*.onrender.com` (xấu cũng không sao vì demo).
 Repo đã kèm `render.yaml` (Blueprint) + `src/backend/Dockerfile`:
 
-1. Push code lên GitHub (chỉ khi bạn quyết định — hiện tại **chưa push**).
+1. Code đã có trên GitHub tại `congphong29/invoice-management` (nhánh `main`).
 2. Render Dashboard → New → Blueprint → chọn repo → Apply.
 3. Render tạo `invoice-app-api` (Docker, free) + `invoice-app-web` (static, free).
    Nếu đổi tên service, sửa lại `VITE_API_BASE_URL` và `Cors__AllowedOrigins__0`
@@ -206,6 +364,42 @@ Giới hạn free tier cần biết:
 - Lựa chọn free khác: client web Cloudflare Pages/Vercel/Netlify (static, rất tốt),
   backend Railway/Fly.io (free credit/hạn mức thay đổi theo thời gian) hoặc
   Azure App Service F1 (không hỗ trợ Docker/Linux container ở F1, cân nhắc kỹ).
+
+## Troubleshooting
+
+- **`dotnet build` lỗi restore: `Cannot create a file when that file already
+  exists`** (NuGet.targets) — thư mục `obj` bị khóa/hỏng sau lần restore
+  trước, không phải lỗi code. Đóng Visual Studio nếu đang mở solution, xóa
+  `bin`/`obj` của cả 4 project rồi build lại. PowerShell:
+
+  ```powershell
+  cd src\backend
+  Get-ChildItem -Recurse -Directory -Include bin,obj | Remove-Item -Recurse -Force
+  dotnet build InvoiceApp.sln
+  ```
+
+  Vẫn lỗi thì xóa cache NuGet: `dotnet nuget locals all --clear` rồi build lại.
+- **Warning NU1902/NU1903 (package có lỗ hổng bảo mật)** — các package phụ
+  thuộc dễ tổn thương đã được pin trực tiếp lên bản vá trong `.csproj`
+  (`SQLitePCLRaw.lib.e_sqlite3` 2.1.13, `System.Security.Cryptography.Pkcs`
+  10.0.13, `Microsoft.OpenApi` 2.7.5 — xem bảng version ở trên). Nếu sau này
+  NuGet báo advisory mới, pin package đó lên version đã vá tương tự thay vì
+  tắt audit.
+- **Backend không khởi động ở production, log thiếu Jwt key** — đặt biến môi
+  trường `Jwt__Key` (chuỗi ngẫu nhiên ≥ 32 ký tự). Local Development không
+  đặt thì dùng key dev mặc định kèm cảnh báo log, chỉ dùng cho máy dev.
+- **Client gọi API lỗi CORS / không kết nối được** — kiểm tra backend đang
+  chạy ở `http://localhost:5000` (Vite proxy `/api` trỏ về đó); chạy backend
+  cổng khác thì sửa `server.proxy` trong `src/clients/web/vite.config.ts`
+  hoặc đặt `VITE_API_BASE_URL`. Deploy static thì thêm origin của client vào
+  `Cors__AllowedOrigins__0` phía backend.
+- **Upload ảnh nào cũng parse lỗi** — đang dùng parser `Mock` thì tên file
+  chứa `error`/`loi` cố tình lỗi để demo; dùng parser `OpenAI` thì kiểm tra
+  `InvoiceParser__Provider=OpenAI` và `OPENAI_API_KEY` đã đặt chưa. Lý do cụ
+  thể luôn hiện trên từng dòng lỗi.
+- **Sửa hóa đơn/khoản chi bị `409 IMAGE_PARSED_READ_ONLY`** — đúng thiết kế:
+  dòng parse từ ảnh không sửa tay, bấm **Đọc lại hình ảnh**; chỉ dòng nhập
+  tay và trường **Chi phí thêm** mới sửa trực tiếp được.
 
 ## Ghi chú phát triển
 
